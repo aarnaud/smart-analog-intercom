@@ -13,4 +13,6 @@ done
 state=/run/asound.state
 [ -f $state ] || state=/usr/share/intercom/asound.state
 echo "using $state"
-exec alsactl --no-ucm --file $state restore 0
+# Without --no-init-fallback, a harmless difference with the state file is
+# reported as a failure
+exec alsactl --no-ucm --no-init-fallback --file $state restore 0
