@@ -1,0 +1,10 @@
+# Never commit: holds SIP, MQTT and Wi-Fi credentials plus call recordings
+/backup/
+/config-restore/
+# Same, wherever the CONFIG partition template gets filled in
+/os/output/
+
+/builds/
+/smart-analog-intercom
+/.idea/
+.msbx.lock
