@@ -82,4 +82,8 @@ The result is `os/output/intercom.img`. Set `WORK_DIR` to build elsewhere.
 
     os/build.sh menuconfig          # any Buildroot target
 
+GitHub Actions also builds it: for each tag, attached to the release as `intercom.img.xz` (Raspberry
+Pi Imager opens it directly), for the pull requests that change `os/`, and on demand from the
+Actions tab.
+
 The build downloads from `github.com` and `sources.buildroot.net`.

@@ -1,0 +1,99 @@
+name: SD card image
+
+# Takes more than an hour, hence only when the image itself changes, for a
+# release, or on demand.
+on:
+  push:
+    tags: ['*']
+  pull_request:
+    paths:
+      - 'os/**'
+      - '.github/workflows/image.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Free disk space
+        # The build needs about 16 GB
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h .
+
+      - name: Install the Buildroot requirements
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc build-essential cpio file libssl-dev rsync shellcheck unzip wget xz-utils
+
+      - name: Check the scripts
+        run: shellcheck os/build.sh os/board/*.sh os/scripts/*.sh os/board/rootfs-overlay/usr/libexec/intercom/*
+
+      - name: Cache the downloaded sources
+        uses: actions/cache@v6
+        with:
+          path: os/output/dl
+          key: buildroot-dl-${{ hashFiles('os/build.sh', 'os/configs/*', 'os/package/**') }}
+          restore-keys: buildroot-dl-
+
+      - name: Build
+        run: |
+          os/build.sh > build.log 2>&1 &
+          pid=$!
+          # The full log is too large to be displayed: show the progress only
+          tail -f --pid=$pid build.log | grep --line-buffered -a '>>> ' || true
+          wait $pid || { tail -n 200 build.log; exit 1; }
+
+      - name: Compress
+        run: |
+          cd os/output
+          xz -T0 intercom.img
+          sha256sum intercom.img.xz | tee intercom.img.xz.sha256
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: intercom.img
+          path: os/output/intercom.img.xz*
+          if-no-files-found: error
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: build.log
+          path: build.log
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: intercom.img
+      - name: Publish
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 ||
+            gh release create "$TAG" --verify-tag --generate-notes ||
+            gh release view "$TAG" > /dev/null # created meanwhile by the other workflow
+          gh release upload "$TAG" --clobber intercom.img.xz*
