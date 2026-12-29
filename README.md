@@ -9,6 +9,11 @@
 - Raspberry Pi GPIO compatible (e.g. Raspberry Pi Zero 2 W)
 - Sound Card with `Aux In` and `Aux Out` (e.g. IQaudio Codec Zero)
 
+## SD card image
+
+[os/](os/README.md) builds a ready-to-flash image for the Raspberry Pi Zero 2 W + Codec Zero,
+with everything needed: read-only system, baresip, this app, call recording and remote logs.
+
 ## Features:
 
 - [X] Phone call with button 5 pressed to unlock
@@ -25,6 +30,7 @@ HTTP_PORT: 8080
 BARESIP_ENABLED: true
 BARESIP_HOST: "localhost"
 PHONE_NUMBER: "0019998881234"  # require if BARESIP_ENABLED
+MAX_CALL_DURATION: "5m" # hang up after this duration
 MQTT_ENABLED: true
 MQTT_BROKER_HOST: "192.168.1.245" # require if MQTT_ENABLED
 MQTT_BROKER_PORT: 1883

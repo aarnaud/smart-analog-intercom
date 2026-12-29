@@ -1,0 +1,35 @@
+#!/bin/sh
+# Only the files directly in the directory are concerned: what is moved to
+# keep/ stays until deleted by hand.
+set -u
+
+dir=${RECORDINGS_DIR:-/data/recordings}
+max_days=${MAX_DAYS:-30}
+max_kib=${MAX_KIB:-1048576}
+
+cd "$dir" || exit 1
+
+# The time is synchronized: remember it for the next boot
+touch "${CLOCK_FILE:-/data/clock}"
+
+list() { find . -maxdepth 1 -type f -name 'dump-*.wav' "$@"; }
+
+# too old
+list -mmin "+$((max_days * 24 * 60))" -exec rm -f {} +
+# calls without audio, ignoring those that could still be in progress
+list -mmin +60 -size -2049c -exec rm -f {} +
+
+# too big: delete the oldest first
+total=$(list -exec du -k {} + | awk '{ s += $1 } END { print s + 0 }')
+if [ "$total" -gt "$max_kib" ]; then
+    echo "recordings use $total KiB, limit is $max_kib KiB"
+    # shellcheck disable=SC2012 # find has no way to sort by date
+    ls -tr | while IFS= read -r file; do
+        [ "$total" -gt "$max_kib" ] || break
+        case $file in dump-*.wav) ;; *) continue ;; esac
+        [ -f "$file" ] || continue
+        total=$((total - $(du -k "$file" | cut -f 1)))
+        rm -f "$file"
+    done
+fi
+exit 0

@@ -1,0 +1,3 @@
+baresip -1 baresip -1 * - - audio Baresip
+intercom -1 intercom -1 * - - gpio Intercom
+- -1 gpio -1 - - - -

@@ -1,0 +1,18 @@
+[Unit]
+Description=Wi-Fi client
+Requires=intercom-config.service
+After=intercom-config.service sys-subsystem-net-devices-wlan0.device
+BindsTo=sys-subsystem-net-devices-wlan0.device
+Before=network.target
+Wants=network.target
+ConditionPathExists=/run/wpa_supplicant.conf
+
+[Service]
+ExecStart=/usr/sbin/wpa_supplicant -Dnl80211 -iwlan0 -c/run/wpa_supplicant.conf
+# Power saving adds jitter to the calls
+ExecStartPost=-/usr/sbin/iw dev wlan0 set power_save off
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

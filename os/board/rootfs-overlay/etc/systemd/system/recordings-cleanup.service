@@ -1,0 +1,9 @@
+[Unit]
+Description=Delete the call recordings older than 30 days
+RequiresMountsFor=/data
+# Without a trusted clock, the age of the files is unknown
+ConditionPathExists=/run/systemd/timesync/synchronized
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/intercom/recordings-cleanup

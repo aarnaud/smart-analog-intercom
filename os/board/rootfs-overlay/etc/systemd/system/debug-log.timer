@@ -1,0 +1,8 @@
+[Unit]
+Description=Write the system log to the CONFIG partition after boot
+
+[Timer]
+OnBootSec=2min
+
+[Install]
+WantedBy=timers.target

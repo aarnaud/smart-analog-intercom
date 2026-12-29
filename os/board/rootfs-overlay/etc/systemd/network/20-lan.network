@@ -1,0 +1,9 @@
+[Match]
+# A USB Ethernet adapter works too
+Name=wlan0 eth* en* usb*
+
+[Network]
+DHCP=ipv4
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+MulticastDNS=yes

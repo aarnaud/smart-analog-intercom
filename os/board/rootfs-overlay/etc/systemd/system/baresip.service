@@ -1,0 +1,22 @@
+[Unit]
+Description=SIP client
+Requires=intercom-config.service
+Wants=network-online.target codec-mixer.service
+After=intercom-config.service network-online.target codec-mixer.service
+StartLimitIntervalSec=0
+
+[Service]
+User=baresip
+SupplementaryGroups=audio
+WorkingDirectory=/run/baresip
+EnvironmentFile=-/run/intercom-env
+UMask=0077
+ExecStart=/usr/bin/baresip -4 -f /run/baresip
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

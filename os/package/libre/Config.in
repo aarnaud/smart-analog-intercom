@@ -1,0 +1,10 @@
+config BR2_PACKAGE_LIBRE
+	bool "libre"
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	select BR2_PACKAGE_OPENSSL
+	select BR2_PACKAGE_ZLIB
+	help
+	  Generic library for real-time communications (SIP, RTP, ICE),
+	  used by baresip.
+
+	  https://github.com/baresip/re

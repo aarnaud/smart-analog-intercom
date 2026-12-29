@@ -1,0 +1,7 @@
+[Unit]
+Description=Write the system log to the CONFIG partition
+ConditionPathExists=/run/debug-log
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/intercom/debug-log

@@ -1,0 +1,13 @@
+#!/bin/sh
+# Enabled by DEBUG_LOG=yes in system.conf, to diagnose a device that is not
+# reachable from the network.
+set -eu
+mount -o remount,rw /config
+trap 'mount -o remount,ro /config' EXIT
+{
+    systemctl --no-pager --failed
+    ip addr
+    aplay -l || true
+    journalctl --no-pager -b
+} > /config/debug.log 2>&1
+sync

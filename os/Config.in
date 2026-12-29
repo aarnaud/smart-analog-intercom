@@ -1,0 +1,2 @@
+source "$BR2_EXTERNAL_INTERCOM_PATH/package/libre/Config.in"
+source "$BR2_EXTERNAL_INTERCOM_PATH/package/baresip/Config.in"

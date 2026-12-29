@@ -1,0 +1,14 @@
+[Unit]
+Description=SSH server
+Requires=intercom-config.service
+After=intercom-config.service
+ConditionPathExists=/run/ssh-keys/authorized_keys
+
+[Service]
+# Keys only (-s), the host key is persistent
+ExecStart=/usr/sbin/dropbear -F -E -s -r /run/ssh-host-key
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

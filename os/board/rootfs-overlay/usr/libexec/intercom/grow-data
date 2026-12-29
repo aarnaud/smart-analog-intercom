@@ -1,0 +1,27 @@
+#!/bin/sh
+# The image is made for the smallest card. On the first boot, extend the last
+# partition; the file system is then extended by x-systemd.growfs.
+set -eu
+
+disk=mmcblk0
+part=${disk}p4
+sectors=$(cat /sys/block/$disk/size)
+start=$(cat /sys/block/$disk/$part/start)
+size=$(cat /sys/block/$disk/$part/size)
+free=$((sectors - start - size))
+
+# nothing worth doing under 16 MiB
+[ $free -gt 32768 ] || exit 0
+
+echo "growing $part by $((free / 2048)) MiB"
+# The root file system is on the same disk, hence --force and partx
+echo ', +' | sfdisk --force --no-reread --no-tell-kernel -N 4 /dev/$disk
+partx --update --nr 4 /dev/$disk
+
+# /data can only be mounted when systemd sees the device again
+udevadm settle --timeout=20 || true
+i=0
+until systemctl -q is-active dev-$part.device || [ $i -ge 20 ]; do
+    i=$((i + 1))
+    sleep 1
+done

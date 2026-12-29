@@ -1,0 +1,5 @@
+country=CA
+network={
+    ssid="CHANGEME"
+    psk="CHANGEME"
+}

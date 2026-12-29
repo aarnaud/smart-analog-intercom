@@ -1,0 +1,18 @@
+enable grow-data.service
+enable intercom-config.service
+enable codec-mixer.service
+enable wifi.service
+enable network-watch.service
+enable baresip.service
+enable intercom.service
+enable recordings-cleanup.timer
+enable debug-log.timer
+enable dropbear.service
+enable systemd-networkd-wait-online.service
+# started by intercom-config if a server is configured
+disable rsyslog.service
+disable wpa_supplicant.service
+disable systemd-homed.service
+# replaced by codec-mixer.service
+disable alsa-restore.service
+disable alsa-state.service

@@ -1,0 +1,16 @@
+#!/bin/sh
+# The card appears late: its driver is a module behind I2C and I2S
+i=0
+until [ -e /proc/asound/card0 ]; do
+    i=$((i + 1))
+    if [ $i -gt 30 ]; then
+        echo "no sound card found" >&2
+        exit 1
+    fi
+    sleep 1
+done
+
+state=/run/asound.state
+[ -f $state ] || state=/usr/share/intercom/asound.state
+echo "using $state"
+exec alsactl --no-ucm --file $state restore 0

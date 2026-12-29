@@ -1,0 +1,23 @@
+[Unit]
+Description=Smart analog intercom
+Requires=intercom-config.service
+After=intercom-config.service
+StartLimitIntervalSec=0
+
+[Service]
+User=intercom
+SupplementaryGroups=gpio
+WorkingDirectory=/run/intercom
+EnvironmentFile=-/run/intercom-env
+ExecStart=/usr/bin/smart-analog-intercom
+Restart=always
+# A GPIO output survives the process, so if the app dies while the door is
+# unlocked, the door is locked again only when the app is back: be quick.
+RestartSec=1
+TimeoutStopSec=5
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
