@@ -83,13 +83,18 @@ func NewBaresipCLient(addr string, port int) *BaresipClient {
 // Run keeps the client connected and dispatches what baresip sends. It never
 // returns.
 func (b *BaresipClient) Run() {
+	failing := false
 	for {
 		conn, err := net.DialTimeout("tcp", b.Addr, writeTimeout)
 		if err != nil {
-			log.Err(err).Msg("failed to connect to baresip, retrying")
+			if !failing {
+				log.Err(err).Msg("failed to connect to baresip, retrying every second")
+			}
+			failing = true
 			time.Sleep(reconnectDelay)
 			continue
 		}
+		failing = false
 		log.Info().Msg("connected to baresip")
 		b.setConn(conn)
 		b.EventChan <- Event{Event: true, Type: EventConnected}
