@@ -42,12 +42,13 @@ func NewMQTT(config *utils.Config) *Client {
 		log.Err(err).Msgf("MQTT broker connection lost")
 	}
 
-	opts.ConnectRetryInterval = 5 * time.Second
+	// The doorbell must work without the broker: keep trying in background
+	opts.SetConnectRetry(true)
+	opts.SetConnectRetryInterval(5 * time.Second)
+	opts.SetMaxReconnectInterval(time.Minute)
 
 	client := mqtt.NewClient(opts)
-	if token := client.Connect(); token.Wait() && token.Error() != nil {
-		panic(token.Error())
-	}
+	client.Connect()
 
 	return &Client{
 		config:                    config.MQTT,
@@ -115,6 +116,9 @@ func (c *Client) WatchCallAction(callback mqtt.MessageHandler) {
 }
 
 func (c *Client) PublishAvailability() {
+	if !c.instance.IsConnectionOpen() {
+		return // too late to be useful once reconnected
+	}
 	// https://www.home-assistant.io/integrations/button.mqtt/
 	log.Debug().Msgf("PublishAvailability to topic: %s", c.topicAvailability)
 	token := c.instance.Publish(c.topicAvailability, 0, false, "online")
@@ -127,6 +131,9 @@ func (c *Client) PublishAvailability() {
 }
 
 func (c *Client) PublishCall() {
+	if !c.instance.IsConnectionOpen() {
+		return // too late to be useful once reconnected
+	}
 	// https://www.home-assistant.io/integrations/binary_sensor.mqtt/
 	log.Debug().Msgf("PublishCall to topic: %s", c.topicCall)
 	token := c.instance.Publish(c.topicCall, 0, false, "ON")
