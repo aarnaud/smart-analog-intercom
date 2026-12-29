@@ -1,12 +1,12 @@
 module smart-analog-intercom
 
-go 1.19
+go 1.25
 
 require (
 	github.com/eclipse/paho.mqtt.golang v1.4.2
 	github.com/rs/zerolog v1.29.0
 	github.com/spf13/viper v1.15.0
-	github.com/stianeikeland/go-rpio/v4 v4.6.0
+	github.com/warthog618/go-gpiocdev v0.9.1
 )
 
 require (
@@ -25,8 +25,11 @@ require (
 	github.com/subosito/gotenv v1.4.2 // indirect
 	golang.org/x/net v0.4.0 // indirect
 	golang.org/x/sync v0.1.0 // indirect
-	golang.org/x/sys v0.3.0 // indirect
+	golang.org/x/sys v0.18.0 // indirect
 	golang.org/x/text v0.5.0 // indirect
 	gopkg.in/ini.v1 v1.67.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
+
+// contains the Go sources that were on the old SD card
+ignore ./backup

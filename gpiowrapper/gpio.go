@@ -1,12 +1,24 @@
 package gpiowrapper
 
 import (
+	"fmt"
 	"github.com/rs/zerolog/log"
-	"github.com/stianeikeland/go-rpio/v4"
-	"os"
+	"github.com/warthog618/go-gpiocdev"
 	"runtime"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+)
+
+const (
+	consumer = "smart-analog-intercom"
+	// the main GPIO controller is named pinctrl-bcm2835, pinctrl-bcm2711, ...
+	chipLabelPrefix = "pinctrl-bcm"
+	// a press generates a burst of edges: report only one per interval
+	signalInterval = 2 * time.Second
+	// the feedback line can bounce when the relay is released
+	unlockSettleTime = 500 * time.Millisecond
 )
 
 type GPIO struct {
@@ -16,20 +28,21 @@ type GPIO struct {
 	DoorFeedbackPin int
 	GreenLightPin   int
 	RedLightPin     int
-	pinCallSignal   rpio.Pin
-	pinDoorRelease  rpio.Pin
-	pinDoorFeedback rpio.Pin
-	pinGreenLight   rpio.Pin
-	pingRedLight    rpio.Pin
 	CallSignalChan  chan bool
 	DoorReleaseChan chan bool
-	doorMutex       *sync.Mutex
-	DoorUnlocked    bool
+
+	doorRelease  *gpiocdev.Line
+	greenLight   *gpiocdev.Line
+	redLight     *gpiocdev.Line
+	callSignal   *gpiocdev.Line
+	doorFeedback *gpiocdev.Line
+
+	doorMutex    sync.Mutex
+	doorUnlocked atomic.Bool
 }
 
 func NewGPIO() *GPIO {
-	gpio := GPIO{
-		IsPresent:       false,
+	gpio := &GPIO{
 		CallSignalPin:   27,
 		DoorReleasePin:  17,
 		DoorFeedbackPin: 4,
@@ -37,81 +50,93 @@ func NewGPIO() *GPIO {
 		RedLightPin:     24,
 		CallSignalChan:  make(chan bool, 1),
 		DoorReleaseChan: make(chan bool, 1),
-		doorMutex:       &sync.Mutex{},
 	}
-	err := rpio.Open()
+	if err := gpio.configure(); err != nil {
+		// Without GPIO the intercom is useless, but allow to run on a PC
+		if strings.HasPrefix(runtime.GOARCH, "arm") {
+			log.Fatal().Err(err).Msg("failed to configure GPIO")
+		}
+		log.Error().Err(err).Msg("failed to configure GPIO, running without it")
+		return gpio
+	}
+	gpio.IsPresent = true
+	return gpio
+}
+
+func findChip() (string, error) {
+	for _, name := range gpiocdev.Chips() {
+		chip, err := gpiocdev.NewChip(name)
+		if err != nil {
+			log.Warn().Err(err).Msgf("failed to open %s", name)
+			continue
+		}
+		label := chip.Label
+		chip.Close()
+		if strings.HasPrefix(label, chipLabelPrefix) {
+			return name, nil
+		}
+	}
+	return "", fmt.Errorf("no GPIO chip labelled %s*", chipLabelPrefix)
+}
+
+func (g *GPIO) configure() error {
+	chip, err := findChip()
 	if err != nil {
-		log.Error().Err(err)
-		if runtime.GOARCH == "arm" {
-			os.Exit(1)
-		}
-	} else {
-		gpio.IsPresent = true
-		gpio.configure()
+		return err
 	}
-	return &gpio
-}
-
-func (g *GPIO) configure() {
-	g.pinDoorRelease = rpio.Pin(g.DoorReleasePin)
-	g.pinDoorRelease.Output()
-	g.pinDoorRelease.PullDown()
-	g.pinDoorRelease.Low()
-
-	g.pinCallSignal = rpio.Pin(g.CallSignalPin)
-	g.pinCallSignal.Input()
-	g.pinCallSignal.PullUp()
-	g.pinCallSignal.Detect(rpio.FallEdge)
-
-	g.pinDoorFeedback = rpio.Pin(g.DoorFeedbackPin)
-	g.pinDoorFeedback.Input()
-	g.pinDoorFeedback.Detect(rpio.FallEdge)
-
-	g.pinGreenLight = rpio.Pin(g.GreenLightPin)
-	g.pinGreenLight.Output()
-	g.pinGreenLight.PullDown()
-	g.pinGreenLight.Low()
-
-	g.pingRedLight = rpio.Pin(g.RedLightPin)
-	g.pingRedLight.Output()
-	g.pingRedLight.PullDown()
-	g.pingRedLight.Low()
-}
-
-func (g *GPIO) WatchInput() {
-	for {
-		time.Sleep(time.Millisecond * 2000) // avoid noise
-		if !g.IsPresent {
-			continue
+	request := func(line **gpiocdev.Line, pin int, options ...gpiocdev.LineReqOption) {
+		if err != nil {
+			return
 		}
-		if g.pinCallSignal.EdgeDetected() { // check if event occured
-			//if g.pinCallSignal.Read() == rpio.Low {
-			g.CallSignalChan <- true
-			//}
+		options = append(options, gpiocdev.WithConsumer(consumer))
+		if *line, err = gpiocdev.RequestLine(chip, pin, options...); err != nil {
+			err = fmt.Errorf("GPIO %d: %w", pin, err)
+		}
+	}
+	// First: an output keeps its value when the process dies, so this locks
+	// the door again if the previous process was killed while unlocking.
+	request(&g.doorRelease, g.DoorReleasePin, gpiocdev.AsOutput(0))
+	request(&g.greenLight, g.GreenLightPin, gpiocdev.AsOutput(0))
+	request(&g.redLight, g.RedLightPin, gpiocdev.AsOutput(0))
+	request(&g.callSignal, g.CallSignalPin, gpiocdev.WithPullUp, gpiocdev.WithFallingEdge,
+		gpiocdev.WithEventHandler(notify(g.CallSignalChan)))
+	request(&g.doorFeedback, g.DoorFeedbackPin, gpiocdev.AsInput, gpiocdev.WithFallingEdge,
+		gpiocdev.WithEventHandler(notify(g.DoorReleaseChan)))
+	return err
+}
+
+// notify returns a handler that signals out at most once per signalInterval.
+// The handler is always called from the same goroutine.
+func notify(out chan<- bool) gpiocdev.EventHandler {
+	var last time.Duration
+	seen := false
+	return func(event gpiocdev.LineEvent) {
+		if seen && event.Timestamp-last < signalInterval {
+			return
+		}
+		seen, last = true, event.Timestamp
+		select {
+		case out <- true:
+		default: // the previous one is still pending
 		}
 	}
 }
 
-func (g *GPIO) WatchDoorFeedback() {
-	for {
-		time.Sleep(time.Millisecond * 2000) // avoid noise
-		if !g.IsPresent {
-			continue
-		}
-		if g.pinDoorFeedback.EdgeDetected() { // check if event occured
-			//if g.pinDoorFeedback.Read() == rpio.Low {
-			g.DoorReleaseChan <- true
-			//}
-		}
+func setLine(line *gpiocdev.Line, value int) error {
+	err := line.SetValue(value)
+	if err != nil {
+		log.Error().Err(err).Msgf("failed to set GPIO %d", line.Offset())
 	}
+	return err
 }
+
 func (g *GPIO) BlinkGreen(dur time.Duration) {
 	if !g.IsPresent {
 		return
 	}
-	g.pinGreenLight.High()
+	setLine(g.greenLight, 1)
 	time.Sleep(dur)
-	g.pinGreenLight.Low()
+	setLine(g.greenLight, 0)
 }
 
 func (g *GPIO) RedLight(value bool) {
@@ -119,10 +144,15 @@ func (g *GPIO) RedLight(value bool) {
 		return
 	}
 	if value {
-		g.pingRedLight.High()
+		setLine(g.redLight, 1)
 	} else {
-		g.pingRedLight.Low()
+		setLine(g.redLight, 0)
 	}
+}
+
+// IsDoorUnlocked reports whether the door is being released by this app
+func (g *GPIO) IsDoorUnlocked() bool {
+	return g.doorUnlocked.Load()
 }
 
 func (g *GPIO) UnlockDoor(dur time.Duration) {
@@ -131,9 +161,23 @@ func (g *GPIO) UnlockDoor(dur time.Duration) {
 	}
 	g.doorMutex.Lock()
 	defer g.doorMutex.Unlock()
-	g.DoorUnlocked = true
-	g.pinDoorRelease.High()
+	g.doorUnlocked.Store(true)
+	defer g.doorUnlocked.Store(false)
+	setLine(g.doorRelease, 1)
 	time.Sleep(dur)
-	g.pinDoorRelease.Low()
-	g.DoorUnlocked = false
+	if err := setLine(g.doorRelease, 0); err != nil {
+		// Never leave the door open: the service restarts and locks it
+		log.Fatal().Err(err).Msg("failed to lock the door")
+	}
+	time.Sleep(unlockSettleTime)
+}
+
+// Close locks the door and turns the lights off
+func (g *GPIO) Close() {
+	if !g.IsPresent {
+		return
+	}
+	setLine(g.doorRelease, 0)
+	setLine(g.greenLight, 0)
+	setLine(g.redLight, 0)
 }

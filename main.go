@@ -4,68 +4,19 @@ import (
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
+	"os"
+	"os/signal"
 	"smart-analog-intercom/baresip"
 	"smart-analog-intercom/gpiowrapper"
 	mqtt_client "smart-analog-intercom/mqtt-client"
 	"smart-analog-intercom/utils"
-	"sync"
+	"syscall"
 	"time"
 )
 
-type Call struct {
-	mutex      *sync.Mutex
-	active     bool
-	StartedAt  time.Time
-	BaresipCli *baresip.BaresipClient
-}
-
-func (c *Call) Toggle(number string) error {
-	if c.active && c.StartedAt.Before(time.Now().Add(-time.Second*5)) {
-		return c.Hangup()
-	}
-	if !c.active {
-		return c.Dial(number)
-	}
-	return nil
-}
-
-func (c *Call) Dial(number string) error {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-	log.Info().Msgf("dial %s", number)
-	if err := c.BaresipCli.Dial(number); err != nil {
-		c.BaresipCli.Play("error.wav")
-		return err
-	}
-	c.active = true
-	c.StartedAt = time.Now()
-	c.BaresipCli.Play("ringback.wav")
-	return nil
-}
-
-func (c *Call) Hangup() error {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-	log.Info().Msg("hangup")
-	if err := c.BaresipCli.Hangup(); err != nil {
-		return err
-	}
-	c.active = false
-	return nil
-}
-
-func (c *Call) SetActive(value bool) {
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-	c.active = value
-}
-
-func (c *Call) IsActive() bool {
-	return c.active
-}
-
 type Intercom struct {
-	Call       *Call
+	Call       *Call // nil if baresip is disabled
+	Baresip    *baresip.BaresipClient
 	MQTTClient *mqtt_client.Client
 	GPIO       *gpiowrapper.GPIO
 	Config     *utils.Config
@@ -73,14 +24,10 @@ type Intercom struct {
 
 func (i *Intercom) UnlockDoor() {
 	if i.Config.BareSIPEnabled {
-		i.Call.BaresipCli.Play("unlockdoor.wav")
+		i.Call.Play("unlockdoor.wav")
 	}
 	go i.GPIO.UnlockDoor(time.Second * 5)
 	log.Info().Msgf("unlocking door")
-}
-
-func (c *Call) Play(filename string) error {
-	return c.BaresipCli.Play(filename)
 }
 
 func main() {
@@ -91,45 +38,41 @@ func main() {
 	}
 
 	intercom.GPIO = gpiowrapper.NewGPIO()
-	go intercom.GPIO.WatchInput()
-	go intercom.GPIO.WatchDoorFeedback()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-stop
+		log.Info().Msg("stopping")
+		intercom.GPIO.Close()
+		os.Exit(0)
+	}()
 
 	if config.BareSIPEnabled {
-		log.Info().Msgf("%s will be call on signal", config.PhoneNumber)
-
-		baresipCli, err := baresip.NewBaresipCLient(config.BareSIPHost, 4444)
-		if err != nil {
-			log.Fatal().Err(err).Msg("failed to establish connection to baresip")
-		}
-		go baresipCli.ReadLoop()
-		intercom.Call = &Call{
-			mutex:      &sync.Mutex{},
-			BaresipCli: baresipCli,
-		}
+		intercom.Baresip = baresip.NewBaresipCLient(config.BareSIPHost, 4444)
+		intercom.Call = NewCall(intercom.Baresip, config.MaxCallDuration)
+		go intercom.Baresip.Run()
+		go intercom.Call.WatchLimit()
 
 		go func() {
 			for {
-				resp := <-intercom.Call.BaresipCli.ResponseChan
-				log.Debug().Msgf("%v", resp)
+				resp := <-intercom.Baresip.ResponseChan
+				if !resp.Ok {
+					log.Warn().Msgf("baresip command %s failed: %s", resp.Token, resp.Data)
+				}
 			}
 		}()
 		go func() {
 			for {
-				event := <-intercom.Call.BaresipCli.EventChan
-				switch event.Type {
-				case "CALL_LOCAL_SDP":
-					intercom.Call.SetActive(true)
-					go intercom.GPIO.RedLight(true)
-				case "CALL_CLOSED":
-					intercom.Call.SetActive(false)
-					go intercom.GPIO.RedLight(false)
-				case "CALL_DTMF_START":
+				event := <-intercom.Baresip.EventChan
+				intercom.Call.HandleEvent(event)
+				intercom.GPIO.RedLight(intercom.Call.IsActive())
+				if event.Type == "CALL_DTMF_START" {
 					log.Info().Msgf("button %s pressed", event.Param)
 					if event.Param == "5" {
 						intercom.UnlockDoor()
 					}
 				}
-				log.Debug().Msgf("%v", event)
 			}
 		}()
 	}
@@ -138,7 +81,7 @@ func main() {
 		intercom.MQTTClient = mqtt_client.NewMQTT(config)
 		go intercom.MQTTClient.WatchTopicUnlock(func(client mqtt.Client, message mqtt.Message) {
 			log.Info().Msgf("unlocking from MQTT")
-			if intercom.Call.IsActive() {
+			if intercom.Call != nil && intercom.Call.IsActive() {
 				log.Info().Msgf("hangup sip call because handle by MQTT")
 				intercom.Call.Hangup()
 			}
@@ -182,7 +125,7 @@ func main() {
 				continue
 			}
 			// if the release come from this app
-			if intercom.GPIO.DoorUnlocked {
+			if intercom.GPIO.IsDoorUnlocked() {
 				log.Info().Msgf("door unlocked")
 				continue
 			}
@@ -196,7 +139,7 @@ func main() {
 
 	for {
 		if config.BareSIPEnabled {
-			<-intercom.Call.BaresipCli.PingChan
+			<-intercom.Baresip.PingChan
 		} else {
 			time.Sleep(2 * time.Second)
 		}
