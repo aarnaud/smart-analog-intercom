@@ -1,0 +1,18 @@
+#!/bin/sh
+# Check every minute that the gateway answers. Reconnect the Wi-Fi after 5
+# minutes without answer, reboot after 30.
+failures=0
+while sleep 60; do
+    gateway=$(ip -4 route show default | awk '{ print $3; exit }')
+    if [ -n "$gateway" ] && ping -c 3 -W 2 "$gateway" > /dev/null 2>&1; then
+        failures=0
+        continue
+    fi
+    failures=$((failures + 1))
+    echo "gateway ${gateway:-(none)} unreachable for $failures min"
+    if [ $failures -ge 30 ]; then
+        systemctl reboot
+    elif [ $((failures % 5)) -eq 0 ]; then
+        systemctl restart wifi.service
+    fi
+done

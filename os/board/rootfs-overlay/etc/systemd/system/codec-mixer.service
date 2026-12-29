@@ -1,0 +1,12 @@
+[Unit]
+Description=Restore the sound card mixer levels
+After=intercom-config.service systemd-modules-load.service
+Wants=intercom-config.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/intercom/codec-mixer
+
+[Install]
+WantedBy=multi-user.target

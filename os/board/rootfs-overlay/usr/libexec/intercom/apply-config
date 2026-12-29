@@ -1,0 +1,119 @@
+#!/bin/sh
+# Install the files of the CONFIG partition where the services expect them, in
+# RAM, readable only by their user. A missing file only disables its feature.
+set -u
+umask 077
+
+src=${CONFIG_DIR:-/config}
+warn() { echo "apply-config: $*" >&2; }
+
+# put <file> <destination> <owner>: the files may have been edited on Windows
+put() {
+    if [ ! -f "$src/$1" ]; then
+        warn "$1 is missing on the CONFIG partition"
+        return 1
+    fi
+    tr -d '\r' < "$src/$1" > "$2" && chown "$3" "$2" && chmod 0400 "$2"
+}
+
+# get <key> <default>: value from system.conf, limited to harmless characters
+get() {
+    value=
+    [ -f "$src/system.conf" ] &&
+        value=$(sed -n "s/^[[:space:]]*$1[[:space:]]*=//p" "$src/system.conf" |
+            tail -n 1 | sed 's/#.*//' | tr -cd 'A-Za-z0-9_./:+-')
+    echo "${value:-$2}"
+}
+
+data=/data
+if ! mountpoint -q /data; then
+    warn "the data partition is unavailable, recordings are kept in RAM"
+    data=/run/data
+    install -d -m 0755 $data
+fi
+
+# There is no battery-backed clock. Restart from the last known time, so that a
+# recording made before the time is synchronized is not dated from years ago.
+if [ -f $data/clock ] && [ "$(date -r $data/clock +%s)" -gt "$(date +%s)" ]; then
+    date -s "@$(date -r $data/clock +%s)" > /dev/null
+fi
+
+install -d -m 0700 -o baresip -g baresip $data/recordings $data/recordings/keep
+
+# Services environment
+zone=$(get TIMEZONE UTC)
+if [ ! -f "/usr/share/zoneinfo/$zone" ]; then
+    warn "unknown TIMEZONE $zone, using UTC"
+    zone=UTC
+fi
+echo "TZ=$zone" > /run/intercom-env
+
+# Intercom
+install -d -m 0700 -o intercom -g intercom /run/intercom
+put intercom.yaml /run/intercom/intercom.yaml intercom:intercom
+
+# SIP client
+install -d -m 0700 -o baresip -g baresip /run/baresip
+install -d -m 0755 -o baresip -g baresip /run/baresip/sounds
+{
+    cat /usr/share/intercom/baresip.config
+    echo "snd_path $data/recordings"
+} > /run/baresip/config
+put accounts /run/baresip/accounts baresip:baresip
+if [ -f "$src/contacts" ]; then
+    put contacts /run/baresip/contacts baresip:baresip
+else
+    # otherwise baresip adds sample contacts
+    install -m 0600 -o baresip -g baresip /dev/null /run/baresip/contacts
+fi
+chown baresip:baresip /run/baresip/config
+ln -sf /usr/share/baresip/*.wav /run/baresip/sounds/
+for sound in "$src"/sounds/*.wav; do
+    [ -f "$sound" ] || continue
+    # do not write through the link to the read-only default sound
+    rm -f "/run/baresip/sounds/${sound##*/}"
+    install -m 0400 -o baresip -g baresip "$sound" /run/baresip/sounds/
+done
+
+# Wi-Fi
+put wpa_supplicant.conf /run/wpa_supplicant.conf root:root
+
+# SSH
+mkdir -p /run/ssh-keys
+if put authorized_keys /run/ssh-keys/authorized_keys root:root; then
+    key=$data/ssh_host_ed25519_key
+    if [ ! -s $key ]; then
+        rm -f $key
+        dropbearkey -t ed25519 -f $key > /dev/null 2>&1
+        sync
+    fi
+    ln -sf $key /run/ssh-host-key
+fi
+
+# Mixer levels, tuned with alsamixer then saved with "alsactl store -f"
+[ -f "$src/asound.state" ] && put asound.state /run/asound.state root:root
+
+[ "$(get DEBUG_LOG no)" = yes ] && : > /run/debug-log
+
+# Remote logs: RFC 5424 messages, kept in memory while the server is down
+host=$(get SYSLOG_HOST "")
+if [ -n "$host" ]; then
+    port=$(get SYSLOG_PORT 514)
+    framing=
+    case $(get SYSLOG_PROTOCOL tcp) in
+        udp) protocol=udp ;;
+        *) protocol=tcp framing='TCP_Framing="octet-counted"' ;;
+    esac
+    cat > /run/rsyslog.conf <<EOF
+global(workDirectory="/run")
+module(load="imuxsock" SysSock.Name="/run/systemd/journal/syslog"
+       SysSock.RateLimit.Interval="0")
+action(type="omfwd" target="$host" port="$port" protocol="$protocol" $framing
+       template="RSYSLOG_SyslogProtocol23Format"
+       action.resumeRetryCount="-1" action.resumeInterval="10"
+       queue.type="LinkedList" queue.size="10000")
+EOF
+    systemctl start --no-block rsyslog.service
+fi
+
+exit 0

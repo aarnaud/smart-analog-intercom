@@ -1,0 +1,17 @@
+[Unit]
+Description=Grow the data partition to fill the SD card
+DefaultDependencies=no
+# Not BindsTo: the device disappears for a moment while it is resized
+Wants=dev-mmcblk0p4.device
+After=dev-mmcblk0p4.device systemd-remount-fs.service
+Before=systemd-fsck@dev-mmcblk0p4.service data.mount
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/intercom/grow-data
+
+[Install]
+WantedBy=local-fs.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=Load the settings from the CONFIG partition
+Wants=config.mount data.mount
+After=config.mount data.mount systemd-tmpfiles-setup.service
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/intercom/apply-config
+
+[Install]
+WantedBy=multi-user.target

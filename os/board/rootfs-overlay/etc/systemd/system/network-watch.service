@@ -1,0 +1,12 @@
+[Unit]
+Description=Recover from a lost network
+After=wifi.service
+ConditionPathExists=/run/wpa_supplicant.conf
+
+[Service]
+ExecStart=/usr/libexec/intercom/network-watch
+Restart=always
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target

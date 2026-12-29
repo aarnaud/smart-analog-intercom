@@ -1,0 +1,13 @@
+# Used to name the recordings
+TIMEZONE=America/Toronto
+
+# Send the logs to a syslog server (RFC 5424). Leave empty to disable.
+# They are not encrypted, and may contain phone numbers: use a trusted network.
+SYSLOG_HOST=
+SYSLOG_PORT=514
+# tcp (octet-counted framing, RFC 6587) or udp
+SYSLOG_PROTOCOL=tcp
+
+# yes: 2 minutes after boot, write the system log to debug.log on this
+# partition, to diagnose a device that is not reachable from the network.
+DEBUG_LOG=no

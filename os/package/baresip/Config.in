@@ -1,0 +1,12 @@
+config BR2_PACKAGE_BARESIP
+	bool "baresip"
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	select BR2_PACKAGE_LIBRE
+	select BR2_PACKAGE_ALSA_LIB
+	select BR2_PACKAGE_LIBSNDFILE
+	select BR2_PACKAGE_OPUS
+	help
+	  Modular SIP user agent. Only the audio modules needed by the
+	  intercom are built.
+
+	  https://github.com/baresip/baresip
