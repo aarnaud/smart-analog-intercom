@@ -7,3 +7,8 @@ DHCP=ipv4
 LinkLocalAddressing=no
 IPv6AcceptRA=no
 MulticastDNS=yes
+
+[DHCPv4]
+# The default identifier comes from the machine ID, which changes at every boot
+# on a read-only system: the router would see a new device each time
+ClientIdentifier=mac

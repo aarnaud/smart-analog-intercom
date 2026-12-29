@@ -35,8 +35,11 @@ Everything else is in RAM, including the logs.
     journalctl -u intercom -u baresip -f
 
 If the device does not show up on the network, set `DEBUG_LOG=yes` in `system.conf`, boot, wait
-3 minutes, then read `debug.log` on the `CONFIG` partition. There is no password login on the
-console.
+3 minutes, then read `debug.log` on the `CONFIG` partition.
+
+There is no password login on the console. With a screen and a keyboard, add
+`systemd.debug_shell=tty9` at the end of the line of `cmdline.txt` on the `BOOT` partition, boot,
+and press Ctrl+Alt+F9 to get a root shell. Remove it afterwards.
 
 To tune the sound: `alsamixer`, then `alsactl store -f /run/asound.state`, and copy that file to
 the `CONFIG` partition as `asound.state`.
