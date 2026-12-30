@@ -2,7 +2,7 @@ SMART ANALOG INTERCOM - SETTINGS
 
 Copy each *.example file without the ".example" suffix, then edit it.
 The settings are read at boot. This partition is not written by the device,
-so keep a copy of these files: after flashing a new image, copy them back.
+so keep a copy of these files. An update keeps them, flashing a new image does not.
 
   system.conf          time zone, remote logs, diagnostics
   wpa_supplicant.conf  Wi-Fi

@@ -1,6 +1,7 @@
 # Never commit: holds SIP, MQTT and Wi-Fi credentials plus call recordings
 /backup/
 /config-restore/
+intercom-card-backup*/
 # Same, wherever the CONFIG partition template gets filled in
 /os/output/
 

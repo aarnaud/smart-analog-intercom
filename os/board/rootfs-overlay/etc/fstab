@@ -1,4 +1,4 @@
 # <device>       <mount>  <type>    <options>
-/dev/mmcblk0p2   /        squashfs  ro 0 0
+# / is given by the kernel command line: mmcblk0p5 or mmcblk0p6
 /dev/mmcblk0p3   /config  vfat      ro,nofail,umask=0077,x-systemd.device-timeout=10s 0 0
 /dev/mmcblk0p4   /data    ext4      noatime,nosuid,nodev,noexec,nofail,x-systemd.growfs,x-systemd.device-timeout=10s 0 2
