@@ -1,0 +1,301 @@
+#!/bin/sh
+# System updates with two slots, A and B: the new version is written to the slot
+# which is not running, started once, and kept only if it works.
+#
+#   intercom-update install < FILE   install an update, then reboot to try it
+#   intercom-update rollback         go back to the version of the other slot
+#   intercom-update status
+#
+# config.txt on the BOOT partition selects the default slot. For one boot, when
+# asked with "reboot '0 tryboot'", the firmware reads tryboot.txt instead. The
+# request is forgotten before the system starts, so any crash or power cut
+# brings back the default slot.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+state=/data/update
+new=/data/update/new
+boot=/run/update-boot
+boot_dev=/dev/mmcblk0p1
+version=$(cat /etc/intercom-version)
+
+say() { echo "$*"; }
+die() {
+    echo "intercom-update: $*" >&2
+    exit 1
+}
+
+slot_dev() {
+    case $1 in
+        a) echo /dev/mmcblk0p5 ;;
+        b) echo /dev/mmcblk0p6 ;;
+    esac
+}
+
+case " $(cat /proc/cmdline) " in
+    *" root=$(slot_dev a) "*) slot=a other=b ;;
+    *" root=$(slot_dev b) "*) slot=b other=a ;;
+    *) die "the system was not started from a slot" ;;
+esac
+
+umount_boot() {
+    if mountpoint -q "$boot"; then umount "$boot"; fi
+}
+# mount_boot ro|rw
+mount_boot() {
+    umount_boot
+    mkdir -p "$boot"
+    # Repairs what a power cut may have left. 1: errors were corrected
+    if [ "$1" = rw ]; then
+        fsck.vfat -a $boot_dev > /dev/null 2>&1 || [ $? -eq 1 ] || die "the BOOT partition is damaged"
+    fi
+    mount -t vfat -o "$1,umask=0077" $boot_dev "$boot"
+}
+clean_new() { rm -rf /data/update/new; }
+clean_tryboot() { rm -f "${boot:?}/tryboot.txt"; }
+
+default_slot() { sed -n 's|^os_prefix=\([ab]\)/.*|\1|p' "$boot/config.txt"; }
+
+uptime_s() { cut -d. -f1 /proc/uptime; }
+
+last_log() { journalctl -b -q -o cat -u "$1" | grep -E "$2" | tail -n 1; }
+
+# One word for each thing that works
+health() {
+    if mountpoint -q /data; then echo data; fi
+    if mountpoint -q /config; then echo config; fi
+    if systemctl -q is-active intercom; then echo intercom; fi
+    if systemctl -q is-active baresip; then echo baresip; fi
+    if systemctl -q is-active dropbear; then echo ssh; fi
+    if [ -e /proc/asound/card0 ]; then echo sound; fi
+    gateway=$(ip -4 route show default | awk '{ print $3; exit }')
+    if [ -n "$gateway" ] && ping -c 1 -W 2 "$gateway" > /dev/null 2>&1; then echo network; fi
+    case $(last_log baresip 'binding|[Rr]egister') in
+        *" 200 OK "*) echo sip ;;
+    esac
+    case $(last_log intercom 'MQTT Connected|MQTT broker connection lost') in
+        *Connected*) echo mqtt ;;
+    esac
+    case $(last_log intercom 'connected to baresip|connection to baresip') in
+        *'"connected to baresip"'*) echo control ;;
+    esac
+}
+
+restarts() { systemctl show -P NRestarts intercom baresip | tr '\n' ' '; }
+
+in_call() {
+    for pid in $(pidof baresip); do
+        # shellcheck disable=SC2010 # the targets of the links
+        if ls -l "/proc/$pid/fd" 2> /dev/null | grep -q /recordings/; then return 0; fi
+    done
+    return 1
+}
+
+# try_other <version>: reboot once to the other slot
+try_other() {
+    # What works now must work with the other version too
+    health > $state/required
+    rm -f /data/update/result
+    echo "$1" > $state/pending
+    mount_boot rw
+    {
+        cat "$boot/$other/config.txt"
+        echo
+        echo "# Reset the board if the system does not start"
+        echo "kernel_watchdog_timeout=60"
+    } > "$boot/tryboot.txt"
+    sync
+    umount_boot
+
+    end=$(($(uptime_s) + 360))
+    if in_call; then say "waiting for the end of the call"; fi
+    while in_call && [ "$(uptime_s)" -lt $end ]; do sleep 2; done
+
+    say "restarting to try $1, $version comes back if it does not work"
+    # Leave the time to close the SSH session
+    systemd-run -q --on-active=2 systemctl reboot --reboot-argument="0 tryboot"
+}
+
+ready() {
+    exec 9> /run/intercom-update.lock
+    flock -n 9 || die "already running"
+    mountpoint -q /data || die "the DATA partition is not available"
+    mkdir -p $state
+    mount_boot ro
+    [ "$(default_slot)" = $slot ] || die "$version is still being checked, try again in 5 minutes"
+    umount_boot
+    if [ -f $state/pending ]; then die "an update is in progress"; fi
+}
+
+install_update() {
+    ready
+    dev=$(slot_dev $other)
+    trap 'umount_boot; clean_new' EXIT
+    clean_new
+    mkdir $new
+    [ "$(df -Pk $state | awk 'END { print $4 }')" -gt 307200 ] || die "not enough space on DATA"
+
+    say "receiving"
+    gunzip -c | tar -xf - -C $new || die "the file is incomplete or is not an update"
+    [ "$(cat $new/compatible)" = "raspberrypi-zero-2-w 1" ] || die "not made for this device"
+    (cd $new && sha256sum -c SHA256SUMS > /dev/null) || die "the file is damaged"
+    for file in version config.txt cmdline.txt boot/Image rootfs.squashfs; do
+        grep -q "  $file\$" $new/SHA256SUMS || die "$file is missing"
+    done
+    new_version=$(cat $new/version)
+    size=$(wc -c < $new/rootfs.squashfs)
+    [ "$size" -le "$(blockdev --getsize64 "$dev")" ] || die "the system is too big for its slot"
+
+    say "installing $new_version in slot $other"
+    # Without its config.txt, the slot cannot be selected
+    mount_boot rw
+    clean_tryboot
+    rm -f "${boot:?}/${other:?}/config.txt"
+    sync
+    rm -rf "${boot:?}/${other:?}"
+    cp -r $new/boot "$boot/$other"
+    sed "s|@ROOT@|$dev|" $new/cmdline.txt > "$boot/$other/cmdline.txt"
+    dd if=$new/rootfs.squashfs of="$dev" bs=1M conv=fsync 2> /dev/null
+    sync
+    umount_boot
+
+    say "verifying"
+    # Read again from the card, not from the memory
+    blockdev --flushbufs "$dev"
+    blockdev --flushbufs $boot_dev
+    head -c "$size" "$dev" | cmp - $new/rootfs.squashfs || die "slot $other: bad write"
+    mount_boot ro
+    grep '  boot/' $new/SHA256SUMS | sed "s|  boot/|  $other/|" > $new/sums
+    (cd "$boot" && sha256sum -c $new/sums > /dev/null) || die "BOOT: bad write"
+    mount_boot rw
+    sed "s|@SLOT@|$other|" $new/config.txt > "$boot/$other/config.txt"
+    sync
+    umount_boot
+    clean_new
+    try_other "$new_version"
+}
+
+rollback() {
+    ready
+    mount_boot ro
+    [ -f "$boot/$other/config.txt" ] || die "there is no other version"
+    other_version=$(cat "$boot/$other/version")
+    umount_boot
+    try_other "$other_version"
+}
+
+status() {
+    mount_boot ro
+    say "running: $version, slot $slot"
+    if [ -f "$boot/$other/config.txt" ]; then
+        say "other:   $(cat "$boot/$other/version"), slot $other"
+    else
+        say "other:   none"
+    fi
+    if [ -f $state/pending ]; then
+        say "update:  checking $(cat $state/pending)"
+    elif [ -f $state/result ]; then
+        result=$(cat $state/result)
+        # Not the running version: the card was written since then
+        case $result in
+            "ok: $version" | failed:*) say "update:  $result" ;;
+        esac
+    fi
+}
+
+commit() {
+    mount_boot rw
+    cp "$boot/$slot/config.txt" "$boot/config.new"
+    sync
+    # FAT has no journal: replace the file with a single directory change
+    mv "$boot/config.new" "$boot/config.txt"
+    sync
+    umount_boot
+    mount_boot ro
+    [ "$(default_slot)" = $slot ]
+    mount_boot rw
+    clean_tryboot
+    umount_boot
+}
+
+# The default slot comes back with a normal reboot. Whatever fails here, reboot.
+cancel() {
+    set +e
+    trap - EXIT
+    say "$version is rejected, not working: $1"
+    umount_boot
+    if mountpoint -q /data; then
+        echo "failed: $version was rejected, not working: $1" > $state/result
+        journalctl -b -q | tail -c 1000000 > $state/failed.log
+        rm -f /data/update/pending
+        sync
+    fi
+    systemctl reboot
+    exit 1
+}
+
+# Runs at each boot
+check() {
+    mount_boot ro
+    default=$(default_slot)
+    umount_boot
+
+    # Up to date, or back to the previous version
+    if [ "$default" = $slot ]; then
+        # /data may not be mounted yet
+        i=0
+        until mountpoint -q /data || [ $i -ge 60 ]; do
+            i=$((i + 1))
+            sleep 1
+        done
+        [ -f $state/pending ] || exit 0
+        pending=$(cat $state/pending)
+        say "$pending did not start correctly, back to $version"
+        echo "failed: $pending did not start correctly, or was interrupted" > $state/result
+        rm -f /data/update/pending
+        mount_boot rw
+        clean_tryboot
+        exit 0
+    fi
+
+    trap 'cancel "the update itself"' EXIT
+    say "checking $version"
+    end=$(($(uptime_s) + 300))
+    good=0
+    before=
+    # Everything must stay up for one minute
+    while [ $good -lt 6 ]; do
+        sleep 10
+        ok=$(health | tr '\n' ' ')
+        missing=
+        for word in data config intercom baresip $(cat $state/required 2> /dev/null || true); do
+            case " $ok $missing " in
+                *" $word "*) ;;
+                *) missing="$missing $word" ;;
+            esac
+        done
+        now=$(restarts)
+        if [ -z "$missing" ] && [ "$now" = "$before" ]; then good=$((good + 1)); else good=0; fi
+        before=$now
+        if [ "$(uptime_s)" -gt $end ] && [ $good -eq 0 ]; then
+            cancel "${missing:-services keep restarting}"
+        fi
+    done
+    commit
+    trap umount_boot EXIT
+    echo "ok: $version" > $state/result
+    rm -f /data/update/pending /data/update/failed.log
+    sync
+    say "$version works, it is now the default"
+}
+
+trap umount_boot EXIT
+# So that the clean-up is also done when the SSH connection is cut
+trap 'exit 1' HUP INT TERM PIPE
+case ${1:-} in
+    install) install_update ;;
+    rollback) rollback ;;
+    status) status ;;
+    check) check ;;
+    *) die "usage: intercom-update install|rollback|status" ;;
+esac

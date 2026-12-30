@@ -41,7 +41,7 @@ jobs:
             bc build-essential cpio file libssl-dev rsync shellcheck unzip wget xz-utils
 
       - name: Check the scripts
-        run: shellcheck os/build.sh os/board/*.sh os/scripts/*.sh os/board/rootfs-overlay/usr/libexec/intercom/*
+        run: shellcheck os/*.sh os/board/*.sh os/scripts/*.sh os/board/rootfs-overlay/usr/bin/* os/board/rootfs-overlay/usr/libexec/intercom/*
 
       - name: Cache the downloaded sources
         uses: actions/cache@v6
@@ -62,12 +62,16 @@ jobs:
         run: |
           cd os/output
           xz -T0 intercom.img
-          sha256sum intercom.img.xz | tee intercom.img.xz.sha256
+          for file in intercom.img.xz intercom-*.update; do
+            sha256sum "$file" | tee "$file.sha256"
+          done
 
       - uses: actions/upload-artifact@v7
         with:
           name: intercom.img
-          path: os/output/intercom.img.xz*
+          path: |
+            os/output/intercom.img.xz*
+            os/output/intercom-*.update*
           if-no-files-found: error
           compression-level: 0
 
@@ -96,4 +100,4 @@ jobs:
           gh release view "$TAG" > /dev/null 2>&1 ||
             gh release create "$TAG" --verify-tag --generate-notes ||
             gh release view "$TAG" > /dev/null # created meanwhile by the other workflow
-          gh release upload "$TAG" --clobber intercom.img.xz*
+          gh release upload "$TAG" --clobber intercom.img.xz* intercom-*.update*

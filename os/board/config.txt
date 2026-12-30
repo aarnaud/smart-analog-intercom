@@ -1,3 +1,7 @@
+# Template: @SLOT@ is replaced by the system slot, a or b. The kernel, cmdline.txt
+# and overlays are read from that directory.
+os_prefix=@SLOT@/
+
 # Raspberry Pi Zero 2 W + Codec Zero (formerly IQaudIO Codec Zero)
 start_file=start.elf
 fixup_file=fixup.dat

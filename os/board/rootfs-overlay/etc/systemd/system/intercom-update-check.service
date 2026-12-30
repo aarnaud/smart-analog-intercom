@@ -1,0 +1,11 @@
+[Unit]
+Description=Confirm or cancel a system update
+# No dependency: the script polls what must work, and it has to run even if the
+# rest of the boot is stuck
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/intercom-update check
+
+[Install]
+WantedBy=multi-user.target
