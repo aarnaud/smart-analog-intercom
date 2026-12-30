@@ -16,3 +16,7 @@ disable systemd-homed.service
 # replaced by codec-mixer.service
 disable alsa-restore.service
 disable alsa-state.service
+# It is meant to be weekly, but /var is in RAM: its last run is forgotten, so it
+# would trim the whole card after each boot. Little is written here anyway, and
+# the SD card controller was seen to time out right after it.
+disable fstrim.timer
